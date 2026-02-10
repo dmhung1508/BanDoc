@@ -3,6 +3,7 @@ import { AsyncSelect } from '@/components/ui/AsyncSelect'
 import { useSettingsStore } from '@/stores/settings'
 import { useGraphStore } from '@/stores/graph'
 import { useBackendState } from '@/stores/state'
+import { useWorkspacesStore } from '@/stores/workspaces'
 import {
   dropdownDisplayLimit,
   controlButtonVariant,
@@ -81,6 +82,47 @@ const GraphLabels = () => {
     }
     prevPipelineBusy.current = pipelineBusy
   }, [pipelineBusy])
+
+  // Monitor workspace changes and reset graph data
+  const currentWorkspaceId = useWorkspacesStore((state) => state.currentWorkspaceId)
+  const prevWorkspaceId = useRef<string | null>(null)
+
+  useEffect(() => {
+    // Skip initial mount
+    if (prevWorkspaceId.current === null) {
+      prevWorkspaceId.current = currentWorkspaceId
+      return
+    }
+
+    // Workspace changed - reset graph and reload
+    if (prevWorkspaceId.current !== currentWorkspaceId) {
+      console.log('Workspace changed:', prevWorkspaceId.current, '->', currentWorkspaceId)
+      prevWorkspaceId.current = currentWorkspaceId
+
+      // Reset graph state
+      useGraphStore.getState().reset()
+      useGraphStore.getState().setGraphDataFetchAttempted(false)
+      useGraphStore.getState().setLabelsFetchAttempted(false)
+      useGraphStore.getState().setLastSuccessfulQueryLabel('')
+      useGraphStore.getState().setTypeColorMap(new Map<string, string>())
+
+      // Clear search history and reload popular labels for new workspace
+      SearchHistoryManager.clearHistory()
+
+      // Reset label to '*' for new workspace
+      useSettingsStore.getState().setQueryLabel('*')
+
+      // Mark for popular labels refresh
+      shouldRefreshPopularLabelsRef.current = true
+
+      // Force re-fetch
+      useGraphStore.getState().incrementGraphDataVersion()
+
+      // Trigger dropdown refresh
+      setRefreshTrigger(prev => prev + 1)
+      setSelectKey(prev => prev + 1)
+    }
+  }, [currentWorkspaceId])
 
   // Helper: Reload popular labels from backend
   const reloadPopularLabels = useCallback(async () => {

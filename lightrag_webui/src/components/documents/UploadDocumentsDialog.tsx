@@ -13,12 +13,25 @@ import FileUploader from '@/components/ui/FileUploader'
 import { toast } from 'sonner'
 import { errorMessage } from '@/lib/utils'
 import { uploadDocument } from '@/api/lightrag'
+import { useWorkspacesStore } from '@/stores/workspaces'
+import Checkbox from '@/components/ui/Checkbox'
 
-import { UploadIcon } from 'lucide-react'
+import { UploadIcon, FolderPlus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 interface UploadDocumentsDialogProps {
   onDocumentsUploaded?: () => Promise<void>
+}
+
+// Extract book name from filename
+const extractBookName = (filename: string): string => {
+  // Remove extension
+  const nameWithoutExt = filename.replace(/\.[^/.]+$/, '')
+  // Clean up common patterns
+  return nameWithoutExt
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
 export default function UploadDocumentsDialog({ onDocumentsUploaded }: UploadDocumentsDialogProps) {
@@ -27,6 +40,11 @@ export default function UploadDocumentsDialog({ onDocumentsUploaded }: UploadDoc
   const [isUploading, setIsUploading] = useState(false)
   const [progresses, setProgresses] = useState<Record<string, number>>({})
   const [fileErrors, setFileErrors] = useState<Record<string, string>>({})
+  const [createNewWorkspace, setCreateNewWorkspace] = useState(true)
+
+  const addWorkspace = useWorkspacesStore((state) => state.addWorkspace)
+  const setCurrentWorkspace = useWorkspacesStore((state) => state.setCurrentWorkspace)
+  const currentWorkspaceId = useWorkspacesStore((state) => state.currentWorkspaceId)
 
   const handleRejectedFiles = useCallback(
     (rejectedFiles: FileRejection[]) => {
@@ -60,6 +78,10 @@ export default function UploadDocumentsDialog({ onDocumentsUploaded }: UploadDoc
     async (filesToUpload: File[]) => {
       setIsUploading(true)
       let hasSuccessfulUpload = false
+      let createdWorkspaceId: string | null = null
+
+      // Store original workspace to restore if needed
+      const originalWorkspaceId = currentWorkspaceId
 
       // Only clear errors for files that are being uploaded, keep errors for rejected files
       setFileErrors(prev => {
@@ -69,6 +91,24 @@ export default function UploadDocumentsDialog({ onDocumentsUploaded }: UploadDoc
         });
         return newErrors;
       });
+
+      // If creating new workspace, do it first
+      if (createNewWorkspace && filesToUpload.length > 0) {
+        const firstFile = filesToUpload[0]
+        const bookName = extractBookName(firstFile.name)
+
+        // Create new workspace (await is required since addWorkspace is async)
+        createdWorkspaceId = await addWorkspace({
+          name: bookName,
+          description: `Workspace cho: ${firstFile.name}`,
+          documentCount: filesToUpload.length
+        })
+
+        // Switch to new workspace before uploading
+        setCurrentWorkspace(createdWorkspaceId)
+
+        toast.info(t('workspaces.created', `Đã tạo workspace "${bookName}"`))
+      }
 
       // Show uploading toast
       const toastId = toast.loading(t('documentPanel.uploadDocuments.batch.uploading'))
@@ -155,6 +195,13 @@ export default function UploadDocumentsDialog({ onDocumentsUploaded }: UploadDoc
         // Update toast status
         if (hasErrors) {
           toast.error(t('documentPanel.uploadDocuments.batch.error'), { id: toastId })
+
+          // If all uploads failed and we created a new workspace, rollback
+          if (!hasSuccessfulUpload && createdWorkspaceId) {
+            // Switch back to original workspace
+            setCurrentWorkspace(originalWorkspaceId)
+            // Note: We don't delete the workspace as user might want to retry
+          }
         } else {
           toast.success(t('documentPanel.uploadDocuments.batch.success'), { id: toastId })
         }
@@ -175,7 +222,7 @@ export default function UploadDocumentsDialog({ onDocumentsUploaded }: UploadDoc
         setIsUploading(false)
       }
     },
-    [setIsUploading, setProgresses, setFileErrors, t, onDocumentsUploaded]
+    [setIsUploading, setProgresses, setFileErrors, t, onDocumentsUploaded, createNewWorkspace, addWorkspace, setCurrentWorkspace, currentWorkspaceId]
   )
 
   return (
@@ -204,6 +251,28 @@ export default function UploadDocumentsDialog({ onDocumentsUploaded }: UploadDoc
             {t('documentPanel.uploadDocuments.description')}
           </DialogDescription>
         </DialogHeader>
+
+        {/* Option to create new workspace */}
+        <div className="flex items-center gap-2 p-3 rounded-lg bg-muted/50 border">
+          <Checkbox
+            id="create-workspace"
+            checked={createNewWorkspace}
+            onCheckedChange={(checked) => setCreateNewWorkspace(checked === true)}
+          />
+          <label
+            htmlFor="create-workspace"
+            className="flex items-center gap-2 text-sm cursor-pointer flex-1"
+          >
+            <FolderPlus className="size-4 text-primary" />
+            <span>{t('workspaces.createOnUpload', 'Tạo workspace mới cho file này')}</span>
+          </label>
+        </div>
+        <p className="text-xs text-muted-foreground -mt-2">
+          {createNewWorkspace
+            ? t('workspaces.createOnUploadHint', 'File sẽ được upload vào workspace riêng, tách biệt với dữ liệu khác.')
+            : t('workspaces.noCreateOnUploadHint', 'File sẽ được upload vào workspace hiện tại.')}
+        </p>
+
         <FileUploader
           maxFileCount={Infinity}
           maxSize={200 * 1024 * 1024}

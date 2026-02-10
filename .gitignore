@@ -74,3 +74,8 @@ download_models_hf.py
 memory-bank
 .claude/CLAUDE.md
 .claude/
+
+# User data files (PDFs, avatars, etc.)
+*.pdf
+avatars/
+main_characters_graph.json

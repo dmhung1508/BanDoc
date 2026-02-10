@@ -3,6 +3,7 @@ import { backendBaseUrl, popularLabelsDefaultLimit, searchLabelsDefaultLimit } f
 import { errorMessage } from '@/lib/utils'
 import { useSettingsStore } from '@/stores/settings'
 import { navigationService } from '@/services/navigation'
+import { getCurrentWorkspaceForAPI } from '@/stores/workspaces'
 
 // Types
 export type LightragNodeType = {
@@ -285,10 +286,13 @@ const axiosInstance = axios.create({
   }
 })
 
-// Interceptor: add api key and check authentication
+// Interceptor: add api key, authentication, and workspace header
 axiosInstance.interceptors.request.use((config) => {
   const apiKey = useSettingsStore.getState().apiKey
   const token = localStorage.getItem('LIGHTRAG-API-TOKEN');
+
+  // Get current workspace from workspaces store
+  const workspace = getCurrentWorkspaceForAPI()
 
   // Always include token if it exists, regardless of path
   if (token) {
@@ -296,6 +300,10 @@ axiosInstance.interceptors.request.use((config) => {
   }
   if (apiKey) {
     config.headers['X-API-Key'] = apiKey
+  }
+  // Add workspace header if not default
+  if (workspace) {
+    config.headers['LIGHTRAG-WORKSPACE'] = workspace
   }
   return config
 })
@@ -326,28 +334,32 @@ axiosInstance.interceptors.response.use(
   }
 )
 
-// API methods
+// API methods - using workspace-aware endpoints
 export const queryGraphs = async (
   label: string,
   maxDepth: number,
   maxNodes: number
 ): Promise<LightragGraphType> => {
-  const response = await axiosInstance.get(`/graphs?label=${encodeURIComponent(label)}&max_depth=${maxDepth}&max_nodes=${maxNodes}`)
+  // Use workspace-aware endpoint
+  const response = await axiosInstance.get(`/graphs/workspace?label=${encodeURIComponent(label)}&max_depth=${maxDepth}&max_nodes=${maxNodes}`)
   return response.data
 }
 
 export const getGraphLabels = async (): Promise<string[]> => {
-  const response = await axiosInstance.get('/graph/label/list')
+  // Use workspace-aware endpoint
+  const response = await axiosInstance.get('/graph/label/list/workspace')
   return response.data
 }
 
 export const getPopularLabels = async (limit: number = popularLabelsDefaultLimit): Promise<string[]> => {
-  const response = await axiosInstance.get(`/graph/label/popular?limit=${limit}`)
+  // Use workspace-aware endpoint
+  const response = await axiosInstance.get(`/graph/label/popular/workspace?limit=${limit}`)
   return response.data
 }
 
 export const searchLabels = async (query: string, limit: number = searchLabelsDefaultLimit): Promise<string[]> => {
-  const response = await axiosInstance.get(`/graph/label/search?q=${encodeURIComponent(query)}&limit=${limit}`)
+  // Use workspace-aware endpoint
+  const response = await axiosInstance.get(`/graph/label/search/workspace?q=${encodeURIComponent(query)}&limit=${limit}`)
   return response.data
 }
 
@@ -397,6 +409,10 @@ export const queryTextStream = async (
 ) => {
   const apiKey = useSettingsStore.getState().apiKey;
   const token = localStorage.getItem('LIGHTRAG-API-TOKEN');
+
+  // Get current workspace
+  const workspace = getCurrentWorkspaceForAPI()
+
   const headers: HeadersInit = {
     'Content-Type': 'application/json',
     'Accept': 'application/x-ndjson',
@@ -406,6 +422,10 @@ export const queryTextStream = async (
   }
   if (apiKey) {
     headers['X-API-Key'] = apiKey;
+  }
+  // Add workspace header if not default
+  if (workspace) {
+    headers['LIGHTRAG-WORKSPACE'] = workspace;
   }
 
   try {
@@ -516,27 +536,27 @@ export const queryTextStream = async (
       let userMessage = message;
 
       switch (statusCode) {
-      case 403:
-        userMessage = 'You do not have permission to access this resource (403 Forbidden)';
-        console.error('Permission denied for stream request:', message);
-        break;
-      case 404:
-        userMessage = 'The requested resource does not exist (404 Not Found)';
-        console.error('Resource not found for stream request:', message);
-        break;
-      case 429:
-        userMessage = 'Too many requests, please try again later (429 Too Many Requests)';
-        console.error('Rate limited for stream request:', message);
-        break;
-      case 500:
-      case 502:
-      case 503:
-      case 504:
-        userMessage = `Server error, please try again later (${statusCode})`;
-        console.error('Server error for stream request:', message);
-        break;
-      default:
-        console.error('Stream request failed with status code:', statusCode, message);
+        case 403:
+          userMessage = 'You do not have permission to access this resource (403 Forbidden)';
+          console.error('Permission denied for stream request:', message);
+          break;
+        case 404:
+          userMessage = 'The requested resource does not exist (404 Not Found)';
+          console.error('Resource not found for stream request:', message);
+          break;
+        case 429:
+          userMessage = 'Too many requests, please try again later (429 Too Many Requests)';
+          console.error('Rate limited for stream request:', message);
+          break;
+        case 500:
+        case 502:
+        case 503:
+        case 504:
+          userMessage = `Server error, please try again later (${statusCode})`;
+          console.error('Server error for stream request:', message);
+          break;
+        default:
+          console.error('Stream request failed with status code:', statusCode, message);
       }
 
       if (onError) {
@@ -547,8 +567,8 @@ export const queryTextStream = async (
 
     // Handle network errors (like connection refused, timeout, etc.)
     if (message.includes('NetworkError') ||
-        message.includes('Failed to fetch') ||
-        message.includes('Network request failed')) {
+      message.includes('Failed to fetch') ||
+      message.includes('Network request failed')) {
       console.error('Network error for stream request:', message);
       if (onError) {
         onError('Network connection error, please check your internet connection');
@@ -592,7 +612,8 @@ export const uploadDocument = async (
   const formData = new FormData()
   formData.append('file', file)
 
-  const response = await axiosInstance.post('/documents/upload', formData, {
+  // Use workspace-aware upload endpoint
+  const response = await axiosInstance.post('/documents/upload/workspace', formData, {
     headers: {
       'Content-Type': 'multipart/form-data'
     },
@@ -667,9 +688,9 @@ export const getAuthStatus = async (): Promise<AuthStatusResponse> => {
 
     // Strict validation of the response data
     if (response.data &&
-        typeof response.data === 'object' &&
-        'auth_configured' in response.data &&
-        typeof response.data.auth_configured === 'boolean') {
+      typeof response.data === 'object' &&
+      'auth_configured' in response.data &&
+      typeof response.data.auth_configured === 'boolean') {
 
       // For unconfigured auth, ensure we have an access token
       if (!response.data.auth_configured) {
@@ -798,20 +819,158 @@ export const getTrackStatus = async (trackId: string): Promise<TrackStatusRespon
 }
 
 /**
- * Get documents with pagination support
+ * Get documents with pagination support (workspace-aware)
  * @param request The pagination request parameters
  * @returns Promise with paginated documents response
  */
 export const getDocumentsPaginated = async (request: DocumentsRequest): Promise<PaginatedDocsResponse> => {
-  const response = await axiosInstance.post('/documents/paginated', request)
+  // Use workspace-aware endpoint
+  const response = await axiosInstance.post('/documents/paginated/workspace', request)
   return response.data
 }
 
 /**
- * Get counts of documents by status
+ * Get counts of documents by status (workspace-aware)
  * @returns Promise with status counts response
  */
 export const getDocumentStatusCounts = async (): Promise<StatusCountsResponse> => {
-  const response = await axiosInstance.get('/documents/status_counts')
+  // Use workspace-aware endpoint
+  const response = await axiosInstance.get('/documents/status_counts/workspace')
+  return response.data
+}
+
+// ============================================
+// Workspace Management API
+// ============================================
+
+export interface WorkspaceData {
+  id: string
+  name: string
+  description?: string
+  created_at?: string
+  last_used?: string
+  document_count?: number
+}
+
+export interface WorkspaceListResponse {
+  workspaces: WorkspaceData[]
+}
+
+/**
+ * Get all workspaces from database
+ */
+export const getWorkspaces = async (): Promise<WorkspaceData[]> => {
+  const response = await axiosInstance.get<WorkspaceListResponse>('/workspaces')
+  return response.data.workspaces
+}
+
+/**
+ * Create a new workspace
+ */
+export const createWorkspace = async (data: {
+  id: string
+  name: string
+  description?: string
+}): Promise<WorkspaceData> => {
+  const response = await axiosInstance.post<WorkspaceData>('/workspaces', data)
+  return response.data
+}
+
+/**
+ * Update a workspace
+ */
+export const updateWorkspace = async (
+  workspaceId: string,
+  data: { name?: string; description?: string }
+): Promise<WorkspaceData> => {
+  const response = await axiosInstance.put<WorkspaceData>(`/workspaces/${workspaceId}`, data)
+  return response.data
+}
+
+/**
+ * Update last_used timestamp for a workspace
+ */
+export const updateWorkspaceLastUsed = async (workspaceId: string): Promise<void> => {
+  await axiosInstance.patch(`/workspaces/${workspaceId}/last-used`)
+}
+
+/**
+ * Delete a workspace and all its data
+ */
+export const deleteWorkspace = async (workspaceId: string): Promise<{ status: string; message: string }> => {
+  const response = await axiosInstance.delete(`/workspaces/${workspaceId}`)
+  return response.data
+}
+
+// ==================== Character API ====================
+
+export interface CharacterInfo {
+  name: string
+  avatar_prompt: string
+  roleplay_prompt: string
+  description: string
+  avatar_url?: string
+}
+
+export interface CharacterListResponse {
+  characters: CharacterInfo[]
+  workspace: string
+}
+
+/**
+ * Get all characters for current workspace
+ */
+export const getCharacters = async (): Promise<CharacterListResponse> => {
+  const response = await axiosInstance.get<CharacterListResponse>('/characters')
+  return response.data
+}
+
+/**
+ * Auto-extract characters from knowledge graph using LLM
+ */
+export const autoExtractCharacters = async (generateImages: boolean = false): Promise<CharacterListResponse> => {
+  const response = await axiosInstance.post<CharacterListResponse>('/characters/auto-extract', {
+    generate_images: generateImages
+  })
+  return response.data
+}
+
+/**
+ * Delete a character
+ */
+export const deleteCharacterApi = async (characterName: string): Promise<{ status: string; message: string }> => {
+  const response = await axiosInstance.delete(`/characters/${encodeURIComponent(characterName)}`)
+  return response.data
+}
+
+export interface GenerateAvatarResponse {
+  status: string
+  character_name: string
+  avatar_url: string
+  revised_prompt?: string
+}
+
+export interface GenerateAllAvatarsResponse {
+  status: string
+  generated: number
+  total: number
+  errors?: string[]
+}
+
+/**
+ * Generate avatar for a single character using DALL-E 3
+ */
+export const generateCharacterAvatar = async (characterName: string): Promise<GenerateAvatarResponse> => {
+  const response = await axiosInstance.post<GenerateAvatarResponse>(
+    `/characters/${encodeURIComponent(characterName)}/generate-avatar`
+  )
+  return response.data
+}
+
+/**
+ * Generate avatars for all characters that don't have one
+ */
+export const generateAllCharacterAvatars = async (): Promise<GenerateAllAvatarsResponse> => {
+  const response = await axiosInstance.post<GenerateAllAvatarsResponse>('/characters/generate-all-avatars')
   return response.data
 }

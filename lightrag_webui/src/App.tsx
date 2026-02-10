@@ -15,6 +15,7 @@ import GraphViewer from '@/features/GraphViewer'
 import DocumentManager from '@/features/DocumentManager'
 import RetrievalTesting from '@/features/RetrievalTesting'
 import ApiSite from '@/features/ApiSite'
+import WelcomePage from '@/features/WelcomePage'
 
 import { Tabs, TabsContent } from '@/components/ui/Tabs'
 
@@ -198,12 +199,15 @@ function App() {
           // Main content after initialization
           <main className="flex h-screen w-screen overflow-hidden">
             <Tabs
-              defaultValue={currentTab}
+              value={currentTab}
               className="!m-0 flex grow flex-col !p-0 overflow-hidden"
               onValueChange={handleTabChange}
             >
               <SiteHeader />
               <div className="relative grow">
+                <TabsContent value="home" className="absolute top-0 right-0 bottom-0 left-0 overflow-auto">
+                  <WelcomePage />
+                </TabsContent>
                 <TabsContent value="documents" className="absolute top-0 right-0 bottom-0 left-0 overflow-auto">
                   <DocumentManager />
                 </TabsContent>

@@ -6,7 +6,7 @@ import { Message, QueryRequest } from '@/api/lightrag'
 
 type Theme = 'dark' | 'light' | 'system'
 type Language = 'en' | 'zh' | 'fr' | 'ar' | 'zh_TW'
-type Tab = 'documents' | 'knowledge-graph' | 'retrieval' | 'api'
+type Tab = 'home' | 'documents' | 'knowledge-graph' | 'retrieval' | 'api'
 
 interface SettingsState {
   // Document manager settings
@@ -114,7 +114,7 @@ const useSettingsStoreBase = create<SettingsState>()(
 
       apiKey: null,
 
-      currentTab: 'documents',
+      currentTab: 'home',
       showFileName: false,
       documentsPageSize: 10,
 
@@ -342,6 +342,12 @@ const useSettingsStoreBase = create<SettingsState>()(
           }
         }
         return state
+      },
+      // Don't persist retrievalHistory - chat will be cleared on page refresh
+      partialize: (state) => {
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
+        const { retrievalHistory, ...rest } = state
+        return rest
       }
     }
   )

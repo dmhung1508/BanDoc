@@ -1402,7 +1402,7 @@ class PostgreSQLDB:
             "VCHORDRQ": f"""
                 CREATE INDEX {{vector_index_name}}
                 ON {{k}} USING vchordrq (content_vector vector_cosine_ops)
-                {f'WITH (options = $${self.vchordrq_build_options}$$)' if self.vchordrq_build_options else ''}
+                {f"WITH (options = $${self.vchordrq_build_options}$$)" if self.vchordrq_build_options else ""}
             """,
         }
 
@@ -3219,6 +3219,7 @@ class PGGraphStorage(BaseGraphStorage):
         Rules:
         - If workspace is empty or "default": graph_name = namespace
         - If workspace has other value: graph_name = workspace_namespace
+        - Graph names starting with numbers are prefixed with 'ws_' (Apache AGE requirement)
 
         Args:
             None
@@ -3233,10 +3234,16 @@ class PGGraphStorage(BaseGraphStorage):
             # Ensure names comply with PostgreSQL identifier specifications
             safe_workspace = re.sub(r"[^a-zA-Z0-9_]", "_", workspace.strip())
             safe_namespace = re.sub(r"[^a-zA-Z0-9_]", "_", namespace)
-            return f"{safe_workspace}_{safe_namespace}"
+            graph_name = f"{safe_workspace}_{safe_namespace}"
         else:
             # When the workspace is "default", use the namespace directly (for backward compatibility with legacy implementations)
-            return re.sub(r"[^a-zA-Z0-9_]", "_", namespace)
+            graph_name = re.sub(r"[^a-zA-Z0-9_]", "_", namespace)
+
+        # Apache AGE requires graph names to start with a letter or underscore, not a number
+        if graph_name and graph_name[0].isdigit():
+            graph_name = f"ws_{graph_name}"
+
+        return graph_name
 
     @staticmethod
     def _normalize_node_id(node_id: str) -> str:
@@ -4651,6 +4658,49 @@ class PGGraphStorage(BaseGraphStorage):
             return labels
         except Exception as e:
             logger.error(f"[{self.workspace}] Error getting popular labels: {str(e)}")
+            return []
+
+    async def get_popular_labels_with_degrees(
+        self, limit: int = 300
+    ) -> list[dict[str, any]]:
+        """Get popular labels with their degrees - optimized for main characters API."""
+        try:
+            query = f"""
+            WITH node_degrees AS (
+                SELECT
+                    node_id,
+                    COUNT(*) AS degree
+                FROM (
+                    SELECT start_id AS node_id FROM {self.graph_name}._ag_label_edge
+                    UNION ALL
+                    SELECT end_id AS node_id FROM {self.graph_name}._ag_label_edge
+                ) AS all_edges
+                GROUP BY node_id
+            )
+            SELECT
+                (ag_catalog.agtype_access_operator(VARIADIC ARRAY[v.properties, '"entity_id"'::agtype]))::text AS label,
+                d.degree::integer AS degree
+            FROM
+                node_degrees d
+            JOIN
+                {self.graph_name}._ag_label_vertex v ON d.node_id = v.id
+            WHERE
+                ag_catalog.agtype_access_operator(VARIADIC ARRAY[v.properties, '"entity_id"'::agtype]) IS NOT NULL
+            ORDER BY
+                d.degree DESC,
+                label ASC
+            LIMIT $1;
+            """
+            results = await self._query(query, params={"limit": limit})
+
+            logger.debug(
+                f"[{self.workspace}] Retrieved {len(results)} popular labels with degrees (limit: {limit})"
+            )
+            return results
+        except Exception as e:
+            logger.error(
+                f"[{self.workspace}] Error getting popular labels with degrees: {str(e)}"
+            )
             return []
 
     async def search_labels(self, query: str, limit: int = 50) -> list[str]:

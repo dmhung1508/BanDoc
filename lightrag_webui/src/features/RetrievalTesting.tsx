@@ -6,9 +6,11 @@ import { throttle } from '@/lib/utils'
 import { queryText, queryTextStream } from '@/api/lightrag'
 import { errorMessage } from '@/lib/utils'
 import { useSettingsStore } from '@/stores/settings'
+import { useCharactersStore } from '@/stores/characters'
 import { useDebounce } from '@/hooks/useDebounce'
-import QuerySettings from '@/components/retrieval/QuerySettings'
+import RetrievalSidebar from '@/components/retrieval/RetrievalSidebar'
 import { ChatMessage, MessageWithError } from '@/components/retrieval/ChatMessage'
+import CharacterSelector from '@/components/retrieval/CharacterSelector'
 import { EraserIcon, SendIcon, CopyIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -339,6 +341,7 @@ export default function RetrievalTesting() {
 
       // Prepare query parameters
       const state = useSettingsStore.getState()
+      const charactersState = useCharactersStore.getState()
 
       // Add user prompt to history if it exists and is not empty
       if (state.querySettings.user_prompt && state.querySettings.user_prompt.trim()) {
@@ -354,10 +357,29 @@ export default function RetrievalTesting() {
         ? 3
         : configuredHistoryTurns
 
+      // Get selected character's prompt if any
+      const selectedCharacter = charactersState.getSelectedCharacter()
+      let effectiveUserPrompt = state.querySettings.user_prompt || ''
+
+      // Combine character prompt with user prompt
+      if (selectedCharacter && selectedCharacter.prompt) {
+        const characterPrompt = selectedCharacter.prompt.trim()
+        const userPrompt = effectiveUserPrompt.trim()
+
+        if (userPrompt) {
+          // Combine both prompts
+          effectiveUserPrompt = `${characterPrompt}\n\n${userPrompt}`
+        } else {
+          // Use only character prompt
+          effectiveUserPrompt = characterPrompt
+        }
+      }
+
       const queryParams = {
         ...state.querySettings,
         query: actualQuery,
         response_type: 'Multiple Paragraphs',
+        user_prompt: effectiveUserPrompt, // Use combined prompt
         conversation_history: effectiveHistoryTurns > 0
           ? prevMessages
             .filter((m) => m.isError !== true)
@@ -762,6 +784,8 @@ export default function RetrievalTesting() {
             <EraserIcon />
             {t('retrievePanel.retrieval.clear')}
           </Button>
+          {/* Character Selector */}
+          <CharacterSelector />
           <div className="flex-1 relative">
             <label htmlFor="query-input" className="sr-only">
               {t('retrievePanel.retrieval.placeholder')}
@@ -818,7 +842,7 @@ export default function RetrievalTesting() {
           </Button>
         </form>
       </div>
-      <QuerySettings />
+      <RetrievalSidebar />
     </div>
   )
 }

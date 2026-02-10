@@ -73,14 +73,14 @@ export default function QuerySettings() {
   )
 
   return (
-    <Card className="flex shrink-0 flex-col w-[280px]">
-      <CardHeader className="px-4 pt-4 pb-2">
+    <Card className="flex shrink-0 flex-col w-full h-full">
+      <CardHeader className="px-4 pt-4 pb-2 shrink-0">
         <CardTitle>{t('retrievePanel.querySettings.parametersTitle')}</CardTitle>
         <CardDescription className="sr-only">{t('retrievePanel.querySettings.parametersDescription')}</CardDescription>
       </CardHeader>
-      <CardContent className="m-0 flex grow flex-col p-0 text-xs">
-        <div className="relative size-full">
-          <div className="absolute inset-0 flex flex-col gap-2 overflow-auto px-2 pr-2">
+      <CardContent className="m-0 flex grow flex-col p-0 text-xs overflow-hidden">
+        <div className="flex-1 overflow-auto px-2 pr-2">
+          <div className="flex flex-col gap-2">
             {/* User Prompt - Moved to top for better dropdown space */}
             <>
               <TooltipProvider>

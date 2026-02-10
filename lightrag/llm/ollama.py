@@ -197,7 +197,29 @@ async def ollama_embed(
         data = await ollama_client.embed(
             model=embed_model, input=texts, options=options
         )
-        return np.array(data["embeddings"])
+        embeddings = np.array(data["embeddings"])
+
+        # Check for NaN values and replace with zeros
+        if np.isnan(embeddings).any():
+            logger.warning(
+                f"NaN detected in embeddings for texts: {texts[:100]}... Replacing with zeros."
+            )
+            embeddings = np.nan_to_num(embeddings, nan=0.0)
+
+        return embeddings
+    except ollama.ResponseError as e:
+        # Handle Ollama server returning NaN in JSON response (status 500)
+        if "unsupported value: NaN" in str(e):
+            logger.warning(
+                f"Ollama returned NaN in response for texts: {texts[:100]}... "
+                f"Returning zero embeddings as fallback."
+            )
+            # Return zero embeddings with correct shape
+            embedding_dim = kwargs.get("embedding_dim", 1024)
+            return np.zeros((len(texts), embedding_dim), dtype=np.float32)
+        else:
+            logger.error(f"Ollama ResponseError in ollama_embed: {str(e)}")
+            raise e
     except Exception as e:
         logger.error(f"Error in ollama_embed: {str(e)}")
         try:

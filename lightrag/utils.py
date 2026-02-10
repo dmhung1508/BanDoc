@@ -1993,9 +1993,26 @@ async def use_llm_func_with_cache(
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
 
-        res: str = await use_llm_func(
-            safe_user_prompt, system_prompt=safe_system_prompt, **kwargs
-        )
+        try:
+            res: str = await use_llm_func(
+                safe_user_prompt, system_prompt=safe_system_prompt, **kwargs
+            )
+        except Exception as e:
+            error_str = str(e)
+            # Check if this is a safety filter violation (403 error with SAFETY_CHECK)
+            if "403" in error_str and (
+                "SAFETY_CHECK" in error_str or "violates usage guidelines" in error_str
+            ):
+                logger.warning(
+                    f"Content safety filter triggered for chunk {chunk_id}, skipping extraction: {error_str[:200]}"
+                )
+                # Return empty extraction result to skip this chunk
+                empty_result = '{"entities": [], "relationships": []}'
+                current_timestamp = int(time.time())
+                return empty_result, current_timestamp
+            else:
+                # Re-raise other errors
+                raise
 
         res = remove_think_tags(res)
 
@@ -2032,10 +2049,23 @@ async def use_llm_func_with_cache(
             safe_user_prompt, system_prompt=safe_system_prompt, **kwargs
         )
     except Exception as e:
-        # Add [LLM func] prefix to error message
-        error_msg = f"[LLM func] {str(e)}"
-        # Re-raise with the same exception type but modified message
-        raise type(e)(error_msg) from e
+        error_str = str(e)
+        # Check if this is a safety filter violation (403 error with SAFETY_CHECK)
+        if "403" in error_str and (
+            "SAFETY_CHECK" in error_str or "violates usage guidelines" in error_str
+        ):
+            logger.warning(
+                f"Content safety filter triggered, skipping extraction: {error_str[:200]}"
+            )
+            # Return empty extraction result to skip this chunk
+            empty_result = '{"entities": [], "relationships": []}'
+            current_timestamp = int(time.time())
+            return empty_result, current_timestamp
+        else:
+            # Add [LLM func] prefix to error message for other errors
+            error_msg = f"[LLM func] {error_str}"
+            # Re-raise with the same exception type but modified message
+            raise type(e)(error_msg) from e
 
     # Generate timestamp for non-cached LLM call
     current_timestamp = int(time.time())

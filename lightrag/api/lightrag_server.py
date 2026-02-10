@@ -52,6 +52,7 @@ from lightrag.api.routers.document_routes import (
 from lightrag.api.routers.query_routes import create_query_routes
 from lightrag.api.routers.graph_routes import create_graph_routes
 from lightrag.api.routers.ollama_api import OllamaAPI
+from lightrag.api.rag_manager import MultiWorkspaceRAGManager
 
 from lightrag.utils import logger, set_verbose_debug
 from lightrag.kg.shared_storage import (
@@ -367,6 +368,10 @@ def create_app(args):
         finally:
             # Clean up database connections
             await rag.finalize_storages()
+
+            # Also finalize all workspace RAG instances from manager
+            if hasattr(app.state, "rag_manager") and app.state.rag_manager:
+                await app.state.rag_manager.finalize_all()
 
             if "LIGHTRAG_GUNICORN_MODE" not in os.environ:
                 # Only perform cleanup in Uvicorn single-process mode
@@ -1041,7 +1046,56 @@ def create_app(args):
         name=args.simulated_model_name, tag=args.simulated_model_tag
     )
 
-    # Initialize RAG with unified configuration
+    # Create RAG configuration dictionary for multi-workspace manager
+    rag_config = {
+        "llm_model_func": create_llm_model_func(args.llm_binding),
+        "llm_model_name": args.llm_model,
+        "llm_model_max_async": args.max_async,
+        "summary_max_tokens": args.summary_max_tokens,
+        "summary_context_size": args.summary_context_size,
+        "chunk_token_size": int(args.chunk_size),
+        "chunk_overlap_token_size": int(args.chunk_overlap_size),
+        "llm_model_kwargs": create_llm_model_kwargs(
+            args.llm_binding, args, llm_timeout
+        ),
+        "embedding_func": embedding_func,
+        "default_llm_timeout": llm_timeout,
+        "default_embedding_timeout": embedding_timeout,
+        "kv_storage": args.kv_storage,
+        "graph_storage": args.graph_storage,
+        "vector_storage": args.vector_storage,
+        "doc_status_storage": args.doc_status_storage,
+        "vector_db_storage_cls_kwargs": {
+            "cosine_better_than_threshold": args.cosine_threshold
+        },
+        "enable_llm_cache_for_entity_extract": args.enable_llm_cache_for_extract,
+        "enable_llm_cache": args.enable_llm_cache,
+        "rerank_model_func": rerank_model_func,
+        "max_parallel_insert": args.max_parallel_insert,
+        "max_graph_nodes": args.max_graph_nodes,
+        "addon_params": {
+            "language": args.summary_language,
+            "entity_types": args.entity_types,
+        },
+        "ollama_server_infos": ollama_server_infos,
+    }
+
+    # Initialize Multi-Workspace RAG Manager
+    try:
+        rag_manager = MultiWorkspaceRAGManager(
+            base_working_dir=args.working_dir,
+            base_input_dir=args.input_dir,
+            rag_config=rag_config,
+            default_workspace=args.workspace,
+        )
+        # Store rag_manager in app state for routes to access
+        app.state.rag_manager = rag_manager
+        logger.info("Multi-Workspace RAG Manager initialized successfully")
+    except Exception as e:
+        logger.error(f"Failed to initialize RAG Manager: {e}")
+        raise
+
+    # For backward compatibility, also create a default RAG instance
     try:
         rag = LightRAG(
             working_dir=args.working_dir,
@@ -1081,7 +1135,25 @@ def create_app(args):
         logger.error(f"Failed to initialize LightRAG: {e}")
         raise
 
-    # Add routes
+    # Import and add multi-workspace query routes
+    from lightrag.api.routers.multi_workspace_query_routes import (
+        create_multi_workspace_query_routes,
+    )
+    from lightrag.api.routers.multi_workspace_upload_routes import (
+        create_multi_workspace_upload_routes,
+    )
+    from lightrag.api.routers.multi_workspace_graph_routes import (
+        create_multi_workspace_graph_routes,
+    )
+    from lightrag.api.routers.multi_workspace_document_routes import (
+        create_multi_workspace_document_routes,
+    )
+    from lightrag.api.routers.multi_workspace_manage_routes import (
+        create_workspace_routes,
+    )
+    from lightrag.api.routers.character_routes import create_character_routes
+
+    # Add routes - use multi-workspace aware routes for query
     app.include_router(
         create_document_routes(
             rag,
@@ -1089,8 +1161,21 @@ def create_app(args):
             api_key,
         )
     )
-    app.include_router(create_query_routes(rag, api_key, args.top_k))
+    # Use multi-workspace query routes instead of single-workspace routes
+    app.include_router(
+        create_multi_workspace_query_routes(rag_manager, api_key, args.top_k)
+    )
+    # Add multi-workspace upload routes
+    app.include_router(create_multi_workspace_upload_routes(api_key))
+    # Add multi-workspace document listing routes
+    app.include_router(create_multi_workspace_document_routes(api_key))
+    # Add workspace management routes
+    app.include_router(create_workspace_routes(api_key))
+    # Add character routes
+    app.include_router(create_character_routes(api_key))
+    # Add both default and workspace-specific graph routes
     app.include_router(create_graph_routes(rag, api_key))
+    app.include_router(create_multi_workspace_graph_routes(rag_manager, api_key))
 
     # Add Ollama API routes
     ollama_api = OllamaAPI(rag, top_k=args.top_k, api_key=api_key)
@@ -1226,8 +1311,18 @@ def create_app(args):
         try:
             workspace = get_workspace_from_request(request)
             default_workspace = get_default_workspace()
+
+            # Ensure workspace is initialized by getting it from rag_manager
+            if (
+                hasattr(request.app.state, "rag_manager")
+                and request.app.state.rag_manager
+            ):
+                # This will call initialize_storages if it's the first time
+                await request.app.state.rag_manager.get_rag(workspace)
+
             if workspace is None:
                 workspace = default_workspace
+
             pipeline_status = await get_namespace_data(
                 "pipeline_status", workspace=workspace
             )
@@ -1331,6 +1426,18 @@ def create_app(args):
             StaticFiles(directory=swagger_static_dir),
             name="swagger-ui-static",
         )
+
+    # Mount avatars directory for serving character avatars
+    avatars_dir = Path("avatars")
+    avatars_dir.mkdir(parents=True, exist_ok=True)
+    app.mount(
+        "/avatars",
+        StaticFiles(directory=avatars_dir, check_dir=True),
+        name="avatars",
+    )
+    logger.info(
+        f"Avatar storage mounted at /avatars (directory: {avatars_dir.absolute()})"
+    )
 
     # Conditionally mount WebUI only if assets exist
     if webui_assets_exist:

@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next'
 import { navigationService } from '@/services/navigation'
 import { ZapIcon, GithubIcon, LogOutIcon } from 'lucide-react'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/Tooltip'
+import WorkspaceSelector from '@/components/WorkspaceSelector'
 
 interface NavigationTabProps {
   value: string
@@ -37,6 +38,9 @@ function TabsNavigation() {
   return (
     <div className="flex h-8 self-center">
       <TabsList className="h-full gap-2">
+        <NavigationTab value="home" currentTab={currentTab}>
+          {t('header.home', 'Trang chủ')}
+        </NavigationTab>
         <NavigationTab value="documents" currentTab={currentTab}>
           {t('header.documents')}
         </NavigationTab>
@@ -46,9 +50,9 @@ function TabsNavigation() {
         <NavigationTab value="retrieval" currentTab={currentTab}>
           {t('header.retrieval')}
         </NavigationTab>
-        <NavigationTab value="api" currentTab={currentTab}>
+        {/* <NavigationTab value="api" currentTab={currentTab}>
           {t('header.api')}
-        </NavigationTab>
+        </NavigationTab> */}
       </TabsList>
     </div>
   )
@@ -77,7 +81,7 @@ export default function SiteHeader() {
       <div className="min-w-[200px] w-auto flex items-center">
         <a href={webuiPrefix} className="flex items-center gap-2">
           <ZapIcon className="size-4 text-emerald-400" aria-hidden="true" />
-          <span className="font-bold md:inline-block">{SiteInfo.name}</span>
+          <span className="font-bold md:inline-block">PTIT-RAG</span>
         </a>
         {webuiTitle && (
           <div className="flex items-center">
@@ -86,7 +90,7 @@ export default function SiteHeader() {
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span className="font-medium text-sm cursor-default">
-                    {webuiTitle}
+
                   </span>
                 </TooltipTrigger>
                 {webuiDescription && (
@@ -100,13 +104,10 @@ export default function SiteHeader() {
         )}
       </div>
 
-      <div className="flex h-10 flex-1 items-center justify-center">
+      <div className="flex h-10 flex-1 items-center justify-center gap-4">
         <TabsNavigation />
-        {isGuestMode && (
-          <div className="ml-2 self-center px-2 py-1 text-xs bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200 rounded-md">
-            {t('login.guestMode', 'Guest Mode')}
-          </div>
-        )}
+        <div className="h-6 w-px bg-border" /> {/* Divider */}
+        <WorkspaceSelector compact />
       </div>
 
       <nav className="w-[200px] flex items-center justify-end">

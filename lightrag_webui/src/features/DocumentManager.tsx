@@ -34,6 +34,8 @@ import { useBackendState } from '@/stores/state'
 
 import { RefreshCwIcon, ActivityIcon, ArrowUpIcon, ArrowDownIcon, RotateCcwIcon, CheckSquareIcon, XIcon, AlertTriangle, Info } from 'lucide-react'
 import PipelineStatusDialog from '@/components/documents/PipelineStatusDialog'
+import WorkspaceSelector from '@/components/WorkspaceSelector'
+import { useWorkspacesStore } from '@/stores/workspaces'
 
 type StatusFilter = DocStatus | 'all';
 
@@ -1097,6 +1099,28 @@ export default function DocumentManager() {
     setSelectedDocIds([])
   }, [pagination.page, statusFilter, sortField, sortDirection]);
 
+  // Subscribe to workspace changes and refresh documents
+  const currentWorkspaceId = useWorkspacesStore((state) => state.currentWorkspaceId);
+
+  useEffect(() => {
+    // Reset pagination and fetch documents when workspace changes
+    setPagination(prev => ({ ...prev, page: 1 }));
+    setPageByStatus({
+      all: 1,
+      processed: 1,
+      preprocessed: 1,
+      processing: 1,
+      pending: 1,
+      failed: 1,
+    });
+    setSelectedDocIds([]);
+
+    // Trigger refresh for new workspace
+    if (currentTab === 'documents') {
+      handleIntelligentRefresh(1, true);
+    }
+  }, [currentWorkspaceId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Central effect to handle all data fetching
   useEffect(() => {
     if (currentTab === 'documents') {
@@ -1115,7 +1139,17 @@ export default function DocumentManager() {
   return (
     <Card className="!rounded-none !overflow-hidden flex flex-col h-full min-h-0">
       <CardHeader className="py-2 px-6">
-        <CardTitle className="text-lg">{t('documentPanel.documentManager.title')}</CardTitle>
+        <div className="flex items-center justify-between">
+          <CardTitle className="text-lg">{t('documentPanel.documentManager.title')}</CardTitle>
+          {/* Workspace selector for documents */}
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-muted-foreground">{t('workspaces.currentBook', 'Sách:')}</span>
+            <WorkspaceSelector compact />
+          </div>
+        </div>
+        <CardDescription className="text-xs">
+          {t('documentPanel.documentManager.workspaceHint', 'Tài liệu hiển thị bên dưới thuộc về sách đang được chọn. Chọn sách khác để xem tài liệu của sách đó.')}
+        </CardDescription>
       </CardHeader>
       <CardContent className="flex-1 flex flex-col min-h-0 overflow-auto">
         <div className="flex justify-between items-center gap-2 mb-2">
