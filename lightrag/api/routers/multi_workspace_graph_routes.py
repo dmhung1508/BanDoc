@@ -563,6 +563,10 @@ def create_multi_workspace_graph_routes(rag_manager, api_key: Optional[str] = No
             workspace_key = rag_manager._get_workspace_key(workspace) or "__default__"
             logger.info(f"Getting main characters from workspace: {workspace_key}")
 
+            import time
+
+            t0 = time.time()
+
             # Step 1: Get characters from database (auto-extracted)
             from lightrag.api.routers.character_routes import get_db_pool
 
@@ -591,59 +595,51 @@ def create_multi_workspace_graph_routes(rag_manager, api_key: Optional[str] = No
                     "workspace": workspace_key,
                 }
 
-            # Step 2: Build character list with degree from graph
-            graph_storage = rag.chunk_entity_relation_graph
-            main_characters = []
-            character_ids = set()
-            # Normalize character IDs for better matching
-            normalized_char_ids = {}  # name.lower().strip() -> original_name
-
-            for idx, row in enumerate(rows):
-                char_name = row["name"]
-                character_ids.add(char_name)
-                normalized_char_ids[char_name.lower().strip()] = char_name
-
-                # Get degree from graph (number of connections)
-                try:
-                    edges = await graph_storage.get_node_edges(char_name)
-                    degree = len(edges) if edges else 0
-                except Exception:
-                    degree = 0
-
-                main_characters.append(
-                    {
-                        "id": char_name,
-                        "name": char_name,
-                        "description": row.get("description") or "",
-                        "avatar_prompt": row.get("avatar_prompt") or "",
-                        "roleplay_prompt": row.get("roleplay_prompt") or "",
-                        "avatar_url": row.get("avatar_url"),
-                        "degree": degree,
-                        "rank": idx + 1,
-                    }
-                )
-
+            t1 = time.time()
             logger.info(
-                f"Found {len(main_characters)} characters from database. IDs: {list(character_ids)}"
+                f"[perf] Step 1 (DB query): {t1 - t0:.2f}s - Found {len(rows)} characters"
             )
 
-            # Step 3: Get relationships between main characters
+            # Step 2: Get ALL edges once, then compute degrees + filter
+            graph_storage = rag.chunk_entity_relation_graph
+            character_ids = set()
+            normalized_char_ids = {}  # name.lower().strip() -> original_name
+
+            for row in rows:
+                char_name = row["name"]
+                character_ids.add(char_name)
+
+                # Primary name
+                normalized_char_ids[char_name.lower().strip()] = char_name
+
+                # Generate aliases for names with parentheses
+                # e.g. "Hải (Hải Gù)" -> also match "Hải", "Hải Gù"
+                import re
+
+                paren_match = re.match(r"^(.+?)\s*\((.+?)\)\s*$", char_name)
+                if paren_match:
+                    name_before = paren_match.group(1).strip()
+                    name_inside = paren_match.group(2).strip()
+                    if name_before:
+                        normalized_char_ids[name_before.lower().strip()] = char_name
+                    if name_inside:
+                        normalized_char_ids[name_inside.lower().strip()] = char_name
+
+            # Fetch all edges ONCE (avoid N separate queries)
+            all_graph_edges = []
             all_edges = []
+            seen_edges = set()
+            degree_map = {}  # char_name -> degree count
 
             if include_edges:
-                logger.info(
-                    f"Fetching relationships between {len(main_characters)} main characters for workspace {workspace_key}"
-                )
-                seen_edges = set()
-
                 try:
-                    # Optimized approach: Get ALL edges for this workspace once
-                    # instead of querying subgraph for each character
                     all_graph_edges = await graph_storage.get_all_edges()
+                    t2 = time.time()
                     logger.info(
-                        f"Total edges in workspace graph: {len(all_graph_edges)}"
+                        f"[perf] Step 2 (get_all_edges): {t2 - t1:.2f}s - {len(all_graph_edges)} edges"
                     )
 
+                    # Single pass: compute degrees AND filter character edges
                     for edge in all_graph_edges:
                         source_label = edge.get("source", edge.get("src_id", ""))
                         target_label = edge.get("target", edge.get("tgt_id", ""))
@@ -654,80 +650,100 @@ def create_multi_workspace_graph_routes(rag_manager, api_key: Optional[str] = No
                         s_norm = str(source_label).lower().strip()
                         t_norm = str(target_label).lower().strip()
 
-                        # Check if both ends are in our main characters list
-                        if (
-                            s_norm in normalized_char_ids
-                            and t_norm in normalized_char_ids
-                        ):
+                        s_is_char = s_norm in normalized_char_ids
+                        t_is_char = t_norm in normalized_char_ids
+
+                        # Count degrees for characters
+                        if s_is_char:
+                            s_original = normalized_char_ids[s_norm]
+                            degree_map[s_original] = degree_map.get(s_original, 0) + 1
+                        if t_is_char:
+                            t_original = normalized_char_ids[t_norm]
+                            degree_map[t_original] = degree_map.get(t_original, 0) + 1
+
+                        # Collect edges between main characters
+                        if s_is_char and t_is_char:
                             s_original = normalized_char_ids[s_norm]
                             t_original = normalized_char_ids[t_norm]
 
                             edge_key = tuple(sorted([s_original, t_original]))
                             if edge_key not in seen_edges:
                                 seen_edges.add(edge_key)
-
-                                description = edge.get("description", "")
                                 all_edges.append(
                                     {
                                         "source": s_original,
                                         "target": t_original,
-                                        "description": description[:200],
+                                        "description": edge.get("description", "")[
+                                            :200
+                                        ],
                                         "keywords": edge.get("keywords", ""),
                                         "weight": edge.get("weight", 1.0),
                                     }
                                 )
 
-                    if not all_edges:
-                        logger.info(
-                            "No edges matched between main characters using global edge search."
-                        )
                 except Exception as e:
                     logger.error(f"Error in global edge search: {e}")
-                    # Traceback for debugging
                     import traceback
 
                     logger.error(traceback.format_exc())
 
-                # Step 4: Translate edge descriptions AND keywords to Vietnamese (with caching)
-                if all_edges:
-                    logger.info(
-                        f"Translating {len(all_edges)} edge descriptions and keywords to Vietnamese..."
-                    )
-                    try:
-                        # Extract descriptions and keywords
-                        descriptions = [edge["description"] for edge in all_edges]
-                        keywords_list = [edge.get("keywords", "") for edge in all_edges]
-
-                        # Combine for batch translation (more efficient)
-                        all_texts = descriptions + keywords_list
-
-                        # Translate in batch WITH CACHE
-                        translated = await translate_to_vietnamese_with_cache(
-                            workspace_key, rag.llm_model_func, all_texts
-                        )
-
-                        # Split results back
-                        num_edges = len(all_edges)
-                        translated_descriptions = translated[:num_edges]
-                        translated_keywords = translated[num_edges:]
-
-                        # Update edges with translations
-                        for i, edge in enumerate(all_edges):
-                            if i < len(translated_descriptions):
-                                edge["description"] = translated_descriptions[i]
-                            if i < len(translated_keywords):
-                                edge["keywords"] = translated_keywords[i]
-
-                        logger.info(
-                            f"Successfully translated {len(all_edges)} edges (descriptions + keywords)"
-                        )
-                    except Exception as e:
-                        logger.warning(
-                            f"Translation failed: {e}. Keeping original English text."
-                        )
-
+            t3 = time.time()
             logger.info(
-                f"Found {len(main_characters)} main characters with {len(all_edges)} relationships"
+                f"[perf] Step 3 (filter edges): {t3 - t1:.2f}s - {len(all_edges)} character edges"
+            )
+
+            # Build character nodes with degree
+            main_characters = []
+            for idx, row in enumerate(rows):
+                char_name = row["name"]
+                main_characters.append(
+                    {
+                        "id": char_name,
+                        "name": char_name,
+                        "description": row.get("description") or "",
+                        "avatar_prompt": row.get("avatar_prompt") or "",
+                        "roleplay_prompt": row.get("roleplay_prompt") or "",
+                        "avatar_url": row.get("avatar_url"),
+                        "degree": degree_map.get(char_name, 0),
+                        "rank": idx + 1,
+                    }
+                )
+
+            # Step 4: Translate (only if edges found AND use cache-only for speed)
+            if all_edges:
+                logger.info(
+                    f"Translating {len(all_edges)} edge descriptions and keywords to Vietnamese..."
+                )
+                try:
+                    descriptions = [edge["description"] for edge in all_edges]
+                    keywords_list = [edge.get("keywords", "") for edge in all_edges]
+                    all_texts = descriptions + keywords_list
+
+                    translated = await translate_to_vietnamese_with_cache(
+                        workspace_key, rag.llm_model_func, all_texts
+                    )
+
+                    num_edges = len(all_edges)
+                    translated_descriptions = translated[:num_edges]
+                    translated_keywords = translated[num_edges:]
+
+                    for i, edge in enumerate(all_edges):
+                        if i < len(translated_descriptions):
+                            edge["description"] = translated_descriptions[i]
+                        if i < len(translated_keywords):
+                            edge["keywords"] = translated_keywords[i]
+
+                    logger.info(
+                        f"Successfully translated {len(all_edges)} edges (descriptions + keywords)"
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"Translation failed: {e}. Keeping original English text."
+                    )
+
+            t4 = time.time()
+            logger.info(
+                f"[perf] TOTAL: {t4 - t0:.2f}s | {len(main_characters)} characters, {len(all_edges)} edges"
             )
 
             return {
