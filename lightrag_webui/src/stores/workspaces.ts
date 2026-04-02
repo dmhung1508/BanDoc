@@ -80,8 +80,15 @@ const useWorkspacesStoreBase = create<WorkspacesState>()(
             try {
                 const data = await getWorkspaces()
                 const workspaces = data.map(convertToWorkspace)
+                const firstBookWorkspaceId = workspaces[0]?.id ?? null
+                const currentWorkspaceId = get().currentWorkspaceId
+                const hasCurrentWorkspace = currentWorkspaceId
+                    ? workspaces.some((workspace) => workspace.id === currentWorkspaceId)
+                    : false
+
                 set({
                     workspaces: [defaultWorkspace, ...workspaces],
+                    currentWorkspaceId: hasCurrentWorkspace ? currentWorkspaceId : firstBookWorkspaceId,
                     isInitialized: true
                 })
             } catch (error) {
@@ -143,8 +150,9 @@ const useWorkspacesStoreBase = create<WorkspacesState>()(
                 await apiDeleteWorkspace(id)
                 set((state) => ({
                     workspaces: state.workspaces.filter((ws) => ws.id !== id),
-                    // Reset to default if current workspace is deleted
-                    currentWorkspaceId: state.currentWorkspaceId === id ? null : state.currentWorkspaceId
+                    currentWorkspaceId: state.currentWorkspaceId === id
+                        ? (state.workspaces.find((ws) => ws.id !== '__default__' && ws.id !== id)?.id ?? null)
+                        : state.currentWorkspaceId
                 }))
                 return true
             } catch (error) {

@@ -362,13 +362,14 @@
       "message": "还有 {{count}} 个"
     },
     "graphLabels": {
-      "selectTooltip": "获取节点(标签)子图",
-      "noLabels": "未找到匹配的节点",
-      "label": "搜索节点名称",
-      "placeholder": "搜索节点名称...",
+      "selectTooltip": "选择标签查看子图，或保留当前工作区的全书图谱视图",
+      "all": "本书全部节点",
+      "noLabels": "当前工作区中未找到匹配的标签",
+      "label": "选择图谱标签",
+      "placeholder": "选择一个标签以查看图谱...",
       "andOthers": "还有 {{count}} 个",
-      "refreshGlobalTooltip": "刷新全图数据和重置搜索历史",
-      "refreshCurrentLabelTooltip": "刷新当前页面图数据",
+      "refreshGlobalTooltip": "刷新当前工作区的完整图谱和标签建议",
+      "refreshCurrentLabelTooltip": "刷新 {{label}} 的图谱数据",
       "refreshingTooltip": "正在刷新数据..."
     },
     "emptyGraph": "无数据(请重载图形数据)"

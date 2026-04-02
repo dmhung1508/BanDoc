@@ -25,10 +25,8 @@ export default function WorkspaceSelector({ className, compact = false }: Worksp
 
     const currentWorkspace = workspaces.find((ws) => ws.id === currentWorkspaceId)
 
-    // Sort workspaces: default first, then by lastUsed
-    const sortedWorkspaces = [...workspaces].sort((a, b) => {
-        if (a.id === '__default__') return -1
-        if (b.id === '__default__') return 1
+    // Only show actual books/workspaces in the selector
+    const sortedWorkspaces = workspaces.filter((workspace) => workspace.id !== '__default__').sort((a, b) => {
         return (b.lastUsed || 0) - (a.lastUsed || 0)
     })
 
@@ -48,8 +46,8 @@ export default function WorkspaceSelector({ className, compact = false }: Worksp
             </TooltipProvider>
 
             <Select
-                value={currentWorkspaceId || '__default__'}
-                onValueChange={(value) => setCurrentWorkspace(value === '__default__' ? null : value)}
+                value={currentWorkspaceId || ''}
+                onValueChange={(value) => setCurrentWorkspace(value || null)}
             >
                 <SelectTrigger
                     className={`${compact ? 'h-8 text-xs' : 'h-9 text-sm'} min-w-[180px] max-w-[280px] hover:bg-primary/5 cursor-pointer focus:ring-0 focus:ring-offset-0`}
@@ -63,7 +61,7 @@ export default function WorkspaceSelector({ className, compact = false }: Worksp
                         ) : (
                             <span className="flex items-center gap-1.5">
                                 <FolderOpen className="size-3.5" />
-                                <span className="truncate">{t('workspaces.default', 'Tất cả (Mặc định)')}</span>
+                                <span className="truncate">{t('workspaces.selectLabel', 'Chọn sách')}</span>
                             </span>
                         )}
                     </SelectValue>
@@ -76,7 +74,7 @@ export default function WorkspaceSelector({ className, compact = false }: Worksp
                         {sortedWorkspaces.map((workspace) => (
                             <SelectItem key={workspace.id} value={workspace.id}>
                                 <span className="flex items-center gap-2">
-                                    <FolderOpen className={`size-3.5 ${workspace.id === '__default__' ? 'text-muted-foreground' : 'text-primary'}`} />
+                                    <FolderOpen className="size-3.5 text-primary" />
                                     <span className="truncate">{workspace.name}</span>
                                 </span>
                             </SelectItem>

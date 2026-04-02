@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { queryGraphs } from '@/api/lightrag'
 import { useBackendState } from '@/stores/state'
 import { useSettingsStore } from '@/stores/settings'
+import { useWorkspacesStore } from '@/stores/workspaces'
 
 import seedrandom from 'seedrandom'
 import { resolveNodeColor, DEFAULT_NODE_COLOR } from '@/utils/graphColor'
@@ -97,12 +98,9 @@ const fetchGraph = async (label: string, maxDepth: number, maxNodes: number) => 
   // console.log('Setting labelsFetchAttempted to true');
   useGraphStore.getState().setLabelsFetchAttempted(true)
 
-  // If label is empty, use default label '*'
-  const queryLabel = label || '*';
-
   try {
-    console.log(`Fetching graph label: ${queryLabel}, depth: ${maxDepth}, nodes: ${maxNodes}`);
-    rawData = await queryGraphs(queryLabel, maxDepth, maxNodes);
+    console.log(`Fetching graph label: ${label}, depth: ${maxDepth}, nodes: ${maxNodes}`);
+    rawData = await queryGraphs(label, maxDepth, maxNodes);
   } catch (e) {
     useBackendState.getState().setErrorMessage(errorMessage(e), 'Query Graphs Error!');
     return null;
@@ -261,6 +259,7 @@ const createSigmaGraph = (rawGraph: RawGraph | null) => {
 const useLightrangeGraph = () => {
   const { t } = useTranslation()
   const queryLabel = useSettingsStore.use.queryLabel()
+  const currentWorkspaceId = useWorkspacesStore((state) => state.currentWorkspaceId)
   const rawGraph = useGraphStore.use.rawGraph()
   const sigmaGraph = useGraphStore.use.sigmaGraph()
   const maxQueryDepth = useSettingsStore.use.graphQueryMaxDepth()
@@ -293,14 +292,44 @@ const useLightrangeGraph = () => {
 
   // Track if a fetch is in progress to prevent multiple simultaneous fetches
   const fetchInProgressRef = useRef(false)
+  const activeRequestIdRef = useRef(0)
+  const prevWorkspaceIdRef = useRef<string | null | undefined>(undefined)
+
+  // Invalidate in-flight work and allow an immediate refetch when workspace changes,
+  // even if the current query label stays at "*".
+  useEffect(() => {
+    if (prevWorkspaceIdRef.current === undefined) {
+      prevWorkspaceIdRef.current = currentWorkspaceId
+      return
+    }
+
+    if (prevWorkspaceIdRef.current !== currentWorkspaceId) {
+      prevWorkspaceIdRef.current = currentWorkspaceId
+
+      const state = useGraphStore.getState()
+      activeRequestIdRef.current += 1
+      fetchInProgressRef.current = false
+      emptyDataHandledRef.current = false
+      dataLoadedRef.current = false
+      initialLoadRef.current = false
+
+      state.setIsFetching(false)
+      state.setGraphDataFetchAttempted(false)
+      state.setLabelsFetchAttempted(false)
+      state.setLastSuccessfulQueryLabel('')
+    }
+  }, [currentWorkspaceId])
 
   // Reset graph when query label is cleared
   useEffect(() => {
     if (!queryLabel && (rawGraph !== null || sigmaGraph !== null)) {
       const state = useGraphStore.getState()
+      activeRequestIdRef.current += 1
       state.reset()
+      state.setIsFetching(false)
       state.setGraphDataFetchAttempted(false)
       state.setLabelsFetchAttempted(false)
+      fetchInProgressRef.current = false
       dataLoadedRef.current = false
       initialLoadRef.current = false
     }
@@ -342,6 +371,9 @@ const useLightrangeGraph = () => {
       const currentQueryLabel = queryLabel
       const currentMaxQueryDepth = maxQueryDepth
       const currentMaxNodes = maxNodes
+      const currentWorkspaceKey = currentWorkspaceId ?? '__default__'
+      const requestId = activeRequestIdRef.current + 1
+      activeRequestIdRef.current = requestId
 
       // Declare a variable to store data promise
       let dataPromise: Promise<{ rawGraph: RawGraph | null; is_truncated: boolean | undefined } | null>;
@@ -358,6 +390,26 @@ const useLightrangeGraph = () => {
       // 3. Process data
       dataPromise.then((result) => {
         const state = useGraphStore.getState()
+        const latestWorkspaceKey = useWorkspacesStore.getState().currentWorkspaceId ?? '__default__'
+        const isStaleRequest =
+          activeRequestIdRef.current !== requestId ||
+          latestWorkspaceKey !== currentWorkspaceKey ||
+          useSettingsStore.getState().queryLabel !== currentQueryLabel
+
+        if (isStaleRequest) {
+          console.log('Ignoring stale graph response', {
+            requestId,
+            currentQueryLabel,
+            currentWorkspaceKey,
+            latestWorkspaceKey
+          })
+          if (activeRequestIdRef.current === requestId) {
+            fetchInProgressRef.current = false
+            state.setIsFetching(false)
+          }
+          return
+        }
+
         const data = result?.rawGraph;
 
         // Assign colors based on entity_type *after* fetching
@@ -448,6 +500,20 @@ const useLightrangeGraph = () => {
 
         // Reset state on error
         const state = useGraphStore.getState()
+        const latestWorkspaceKey = useWorkspacesStore.getState().currentWorkspaceId ?? '__default__'
+        const isStaleRequest =
+          activeRequestIdRef.current !== requestId ||
+          latestWorkspaceKey !== currentWorkspaceKey ||
+          useSettingsStore.getState().queryLabel !== currentQueryLabel
+
+        if (isStaleRequest) {
+          if (activeRequestIdRef.current === requestId) {
+            fetchInProgressRef.current = false
+            state.setIsFetching(false)
+          }
+          return
+        }
+
         state.setIsFetching(false)
         dataLoadedRef.current = false;
         fetchInProgressRef.current = false
@@ -455,7 +521,7 @@ const useLightrangeGraph = () => {
         state.setLastSuccessfulQueryLabel('') // Clear last successful query label on error
       })
     }
-  }, [queryLabel, maxQueryDepth, maxNodes, isFetching, t, graphDataVersion])
+  }, [queryLabel, maxQueryDepth, maxNodes, isFetching, t, graphDataVersion, currentWorkspaceId])
 
   // Handle node expansion
   useEffect(() => {

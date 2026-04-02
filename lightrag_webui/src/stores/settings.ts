@@ -238,7 +238,7 @@ const useSettingsStoreBase = create<SettingsState>()(
     {
       name: 'settings-storage',
       storage: createJSONStorage(() => localStorage),
-      version: 19,
+      version: 21,
       migrate: (state: any, version: number) => {
         if (version < 2) {
           state.showEdgeLabel = false
@@ -340,6 +340,12 @@ const useSettingsStoreBase = create<SettingsState>()(
           if (state.querySettings) {
             delete state.querySettings.response_type
           }
+        }
+        if (version < 20 && state.queryLabel === '*') {
+          state.queryLabel = defaultQueryLabel
+        }
+        if (version < 21 && state.queryLabel === '') {
+          state.queryLabel = defaultQueryLabel
         }
         return state
       },

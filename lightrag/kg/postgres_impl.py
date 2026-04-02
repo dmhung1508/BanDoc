@@ -4703,6 +4703,100 @@ class PGGraphStorage(BaseGraphStorage):
             )
             return []
 
+    async def get_person_entities_by_degree(
+        self,
+        entity_types: list[str] | None = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        """
+        Query all Person/Creature nodes directly from the AGE graph,
+        ordered by degree (most connected = likely main characters).
+
+        Args:
+            entity_types: List of entity_type values to filter (default: ['person', 'creature']).
+            limit: Max number of nodes to return.
+
+        Returns:
+            List of dicts with keys: entity_id, entity_type, description, degree
+        """
+        if entity_types is None:
+            entity_types = ["person", "creature"]
+
+        # Params order: $1=limit (int), $2=types (text[])
+        # _query uses list(params.values()) so dict insertion order matters
+
+        try:
+            query = f"""
+            WITH node_degrees AS (
+                SELECT
+                    node_id,
+                    COUNT(*) AS degree
+                FROM (
+                    SELECT start_id AS node_id FROM {self.graph_name}._ag_label_edge
+                    UNION ALL
+                    SELECT end_id AS node_id FROM {self.graph_name}._ag_label_edge
+                ) AS all_edges
+                GROUP BY node_id
+            )
+            SELECT
+                trim('"' FROM (ag_catalog.agtype_access_operator(
+                    VARIADIC ARRAY[v.properties, '\"entity_id\"'::agtype]
+                ))::text) AS entity_id,
+                trim('"' FROM (ag_catalog.agtype_access_operator(
+                    VARIADIC ARRAY[v.properties, '\"entity_type\"'::agtype]
+                ))::text) AS entity_type,
+                trim('"' FROM (ag_catalog.agtype_access_operator(
+                    VARIADIC ARRAY[v.properties, '\"description\"'::agtype]
+                ))::text) AS description,
+                d.degree::integer AS degree
+            FROM
+                node_degrees d
+            JOIN
+                {self.graph_name}._ag_label_vertex v ON d.node_id = v.id
+            WHERE
+                ag_catalog.agtype_access_operator(
+                    VARIADIC ARRAY[v.properties, '\"entity_id\"'::agtype]
+                ) IS NOT NULL
+                AND lower(trim('"' FROM (ag_catalog.agtype_access_operator(
+                    VARIADIC ARRAY[v.properties, '\"entity_type\"'::agtype]
+                ))::text)) = ANY($2::text[])
+            ORDER BY
+                d.degree DESC,
+                entity_id ASC
+            LIMIT $1;
+            """
+
+            results = await self._query(
+                query,
+                params={"limit": limit, "types": entity_types},
+            )
+
+            entities = []
+            for row in results:
+                entity_id = row.get("entity_id")
+                if not entity_id:
+                    continue
+                entities.append(
+                    {
+                        "entity_id": entity_id,
+                        "entity_type": row.get("entity_type", "person"),
+                        "description": row.get("description") or "",
+                        "degree": int(row.get("degree") or 0),
+                    }
+                )
+
+            logger.info(
+                f"[{self.workspace}] get_person_entities_by_degree: "
+                f"found {len(entities)} person/creature nodes"
+            )
+            return entities
+
+        except Exception as e:
+            logger.error(
+                f"[{self.workspace}] Error in get_person_entities_by_degree: {str(e)}"
+            )
+            return []
+
     async def search_labels(self, query: str, limit: int = 50) -> list[str]:
         """Search labels with fuzzy matching using native, parameterized SQL for performance and security."""
         query_lower = query.lower().strip()

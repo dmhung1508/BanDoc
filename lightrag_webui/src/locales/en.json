@@ -362,13 +362,14 @@
       "message": "And {{count}} others"
     },
     "graphLabels": {
-      "selectTooltip": "Get subgraph of a node (label)",
-      "noLabels": "No matching nodes found",
-      "label": "Search node name",
-      "placeholder": "Search node name...",
+      "selectTooltip": "Select a label, or keep the full-book view for this workspace",
+      "all": "All nodes in this book",
+      "noLabels": "No matching labels found in this workspace",
+      "label": "Select graph label",
+      "placeholder": "Choose a label to view its graph...",
       "andOthers": "And {{count}} others",
-      "refreshGlobalTooltip": "Refresh global graph data and reset search history",
-      "refreshCurrentLabelTooltip": "Refresh current page graph data",
+      "refreshGlobalTooltip": "Refresh the full graph and label suggestions for this workspace",
+      "refreshCurrentLabelTooltip": "Refresh graph data for {{label}}",
       "refreshingTooltip": "Refreshing data..."
     },
     "emptyGraph": "Empty(Try Reload Again)"

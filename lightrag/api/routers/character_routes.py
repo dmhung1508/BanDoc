@@ -187,7 +187,7 @@ class AutoExtractRequest(BaseModel):
     generate_images: bool = False
 
 
-# Prompt for character analysis
+# Prompt for character analysis from raw KG context (legacy fallback)
 CHARACTER_ANALYSIS_PROMPT = """Bạn là chuyên gia phân tích văn học và tạo prompt cho AI vẽ tranh. Hãy phân tích dữ liệu Knowledge Graph sau và:
 
 BƯỚC 1: Xác định THỂ LOẠI truyện dựa vào nội dung:
@@ -274,6 +274,97 @@ YÊU CẦU CHO roleplay_prompt (ít nhất 200 từ tiếng Việt):
 
 CHỈ trả về JSON array, không có text nào khác.
 """
+
+# Prompt for generating prompts from pre-filtered KG person nodes (faster approach)
+CHARACTER_PROMPT_FROM_NODES = """Bạn là chuyên gia phân tích văn học và tạo prompt cho AI vẽ tranh.
+
+Dưới đây là danh sách nhân vật (Person/Creature) được trích xuất TRỰC TIẾP từ Knowledge Graph, kèm số lượng kết nối (degree) và mô tả gốc.
+Nhân vật có degree CAO = xuất hiện nhiều = có thể là nhân vật CHÍNH.
+
+Nhiệm vụ của bạn:
+1. Xác định THỂ LOẠI câu chuyện từ các mô tả
+2. CHỈ giữ lại nhân vật CHÍNH (bỏ qua nhân vật phụ ít xuất hiện, degree thấp)
+3. Tạo avatar_prompt và roleplay_prompt cho từng nhân vật chính
+
+Trả về JSON array:
+[
+  {
+    "name": "Tên nhân vật (giống hệt entity_id trong input)",
+    "avatar_prompt": "English prompt for DALL-E 3/Midjourney...",
+    "roleplay_prompt": "System prompt tiếng Việt để AI nhập vai (≥200 từ)...",
+    "description": "Mô tả ngắn 1-2 câu tiếng Việt"
+  }
+]
+
+QUY TẮC AVATAR PROMPT (theo thể loại):
+- Cổ tích/thần thoại/ngụ ngôn → kết thúc: "hand-drawn animation style, vibrant colors, highly detailed, 2D anime art"
+- Nhật ký/self-help/hướng dẫn → kết thúc: "flat design, clean lines, simple vector art style, minimalist"
+- Tiểu thuyết/trinh thám/ngôn tình → kết thúc: "professional portrait photography, 8k resolution, highly detailed, cinematic lighting, photorealistic"
+
+CẤM DÙNG trong avatar_prompt: fox-like, cat-like, wolf-like, bird-like, reptilian, bear-like, leonine, sly fox, feline, lupine, avian, serpentine
+Thay bằng: cunning expression with narrowed eyes, almond-shaped eyes, strong angular features, ...
+
+Roleplay prompt cần có: tên, tuổi, nghề nghiệp, tính cách (3-5 điểm cụ thể), phong cách xưng hô/giọng điệu, câu hướng dẫn nhập vai.
+
+CHỈ trả về JSON array, không có text nào khác.
+"""
+
+# Non-character entity patterns to skip (locations, orgs, events...)
+_SKIP_NAME_PATTERNS = [
+    "lâu đài", "tòa nhà", "thành phố", "làng", "tổ chức",
+    "công ty", "nhóm", "máy", "thiết bị", "sự kiện", "vụ án",
+    "castle", "building", "city", "village", "organization",
+    "company", "group", "machine", "device", "event", "case",
+]
+
+
+def _parse_llm_characters(llm_response: str | object) -> list[CharacterInfo]:
+    """
+    Parse LLM JSON response into a list of CharacterInfo objects.
+    Filters out non-character entities (locations, orgs, etc.).
+    Sanitizes avatar prompts to remove animal comparisons.
+
+    Returns an empty list if parsing fails or no valid characters found.
+    """
+    response_text = (
+        llm_response if isinstance(llm_response, str) else str(llm_response)
+    )
+
+    start_idx = response_text.find("[")
+    end_idx = response_text.rfind("]") + 1
+    if start_idx == -1 or end_idx <= start_idx:
+        logger.warning("_parse_llm_characters: no JSON array found in LLM response")
+        return []
+
+    try:
+        parsed = json.loads(response_text[start_idx:end_idx])
+    except json.JSONDecodeError as e:
+        logger.error(f"_parse_llm_characters: JSON decode error: {e}")
+        return []
+
+    characters: list[CharacterInfo] = []
+    for char in parsed:
+        name = (char.get("name") or "").strip()
+        if not name or len(name) < 2:
+            continue
+
+        lower_name = name.lower()
+        if any(p in lower_name for p in _SKIP_NAME_PATTERNS):
+            logger.debug(f"_parse_llm_characters: skipped non-character '{name}'")
+            continue
+
+        avatar_prompt = sanitize_avatar_prompt(char.get("avatar_prompt") or "")
+        characters.append(
+            CharacterInfo(
+                name=name,
+                avatar_prompt=avatar_prompt,
+                roleplay_prompt=char.get("roleplay_prompt") or "",
+                description=(char.get("description") or "")[:200],
+                avatar_url=None,
+            )
+        )
+
+    return characters
 
 
 def get_workspace_from_request(request: Request) -> Optional[str]:
@@ -376,7 +467,13 @@ def create_character_routes(api_key: Optional[str] = None):
     async def auto_extract_characters(
         request: Request, extract_request: AutoExtractRequest = None
     ) -> CharacterListResponse:
-        """Auto-extract characters from the knowledge graph using LLM."""
+        """Auto-extract characters from the knowledge graph using LLM.
+
+        Strategy:
+        1. (Fast path) Query KG storage directly for entity_type=person/creature nodes,
+           ordered by degree (most connected = main characters). 1 LLM call.
+        2. (Fallback) Use rag.aquery() global context → 2 LLM calls (original method).
+        """
         workspace = get_workspace_from_request(request) or "__default__"
         generate_images = extract_request.generate_images if extract_request else False
 
@@ -387,101 +484,94 @@ def create_character_routes(api_key: Optional[str] = None):
 
             logger.info(f"Auto-extracting characters for workspace: {workspace}")
 
-            # Get workspace RAG for querying knowledge graph
             rag = await rag_manager.get_rag(
                 workspace if workspace != "__default__" else None
             )
 
-            # Get context from knowledge graph for character extraction
-            from lightrag import QueryParam
-
-            query_param = QueryParam(
-                mode="global",
-                only_need_context=True,
-                top_k=30,
-            )
-
-            # Query for character information
-            result = await rag.aquery(
-                "Liệt kê tất cả nhân vật chính trong câu chuyện với mô tả chi tiết về ngoại hình, tính cách, cách nói chuyện.",
-                param=query_param,
-            )
-
-            context = result.response if hasattr(result, "response") else str(result)
-
-            if not context or len(context) < 100:
-                logger.info(f"No sufficient context found for workspace: {workspace}")
-                return CharacterListResponse(characters=[], workspace=workspace)
-
-            # Use LLM to analyze and extract characters
-            llm_func = rag.llm_model_func
-
-            full_prompt = (
-                CHARACTER_ANALYSIS_PROMPT
-                + "\n\nDỮ LIỆU KNOWLEDGE GRAPH:\n"
-                + context[:30000]
-            )
-
-            llm_response = await llm_func(
-                full_prompt,
-                system_prompt="Bạn là AI chuyên phân tích văn học và tạo prompt. Luôn trả về JSON hợp lệ, không có text nào khác.",
-            )
-
-            # Parse JSON response
-            characters = []
-            try:
-                response_text = (
-                    llm_response if isinstance(llm_response, str) else str(llm_response)
-                )
-                start_idx = response_text.find("[")
-                end_idx = response_text.rfind("]") + 1
-                if start_idx != -1 and end_idx > start_idx:
-                    json_str = response_text[start_idx:end_idx]
-                    parsed = json.loads(json_str)
-
-                    for char in parsed:
-                        name = char.get("name", "").strip()
-                        if not name or len(name) < 2:
-                            continue
-
-                        lower_name = name.lower()
-                        skip_patterns = [
-                            "lâu đài",
-                            "tòa nhà",
-                            "thành phố",
-                            "làng",
-                            "tổ chức",
-                            "công ty",
-                            "nhóm",
-                            "máy",
-                            "thiết bị",
-                            "sự kiện",
-                            "vụ án",
-                        ]
-                        if any(p in lower_name for p in skip_patterns):
-                            continue
-
-                        # Sanitize avatar prompt to remove animal comparisons
-                        avatar_prompt = sanitize_avatar_prompt(
-                            char.get("avatar_prompt", "")
-                        )
-
-                        characters.append(
-                            CharacterInfo(
-                                name=name,
-                                avatar_prompt=avatar_prompt,
-                                roleplay_prompt=char.get("roleplay_prompt", ""),
-                                description=char.get("description", "")[:200],
-                                avatar_url=None,
-                            )
-                        )
-
+            # ── Fast path: query KG graph storage directly ──────────────────────
+            person_nodes = []
+            graph_storage = getattr(rag, "chunk_entity_relation_graph", None)
+            if graph_storage is not None and hasattr(
+                graph_storage, "get_person_entities_by_degree"
+            ):
+                try:
+                    person_nodes = await graph_storage.get_person_entities_by_degree(
+                        entity_types=["person", "creature"],
+                        limit=60,
+                    )
                     logger.info(
-                        f"LLM found characters (after filter): {[c.name for c in characters]}"
+                        f"Fast path: found {len(person_nodes)} person/creature nodes in KG"
+                    )
+                except Exception as kg_err:
+                    logger.warning(
+                        f"Fast path KG query failed, falling back: {kg_err}"
+                    )
+                    person_nodes = []
+
+            characters: list[CharacterInfo] = []
+
+            if person_nodes:
+                # ── Fast path: 1 LLM call with pre-filtered node list ──────────
+                # Build compact node list for the prompt (cap description length)
+                node_lines = []
+                for node in person_nodes:
+                    desc = (node.get("description") or "")[:300].replace("\n", " ")
+                    node_lines.append(
+                        f"- {node['entity_id']} "
+                        f"[degree={node['degree']}, type={node['entity_type']}]: {desc}"
                     )
 
-            except json.JSONDecodeError as e:
-                logger.error(f"Failed to parse LLM response as JSON: {e}")
+                nodes_text = "\n".join(node_lines)
+                full_prompt = (
+                    CHARACTER_PROMPT_FROM_NODES
+                    + "\n\nDANH SÁCH NHÂN VẬT TỪ KNOWLEDGE GRAPH:\n"
+                    + nodes_text
+                )
+
+                llm_func = rag.llm_model_func
+                llm_response = await llm_func(
+                    full_prompt,
+                    system_prompt="Bạn là AI chuyên phân tích văn học và tạo prompt. Luôn trả về JSON hợp lệ, không có text nào khác.",
+                )
+
+                characters = _parse_llm_characters(llm_response)
+                logger.info(
+                    f"Fast path LLM returned {len(characters)} characters: "
+                    f"{[c.name for c in characters]}"
+                )
+
+            # ── Fallback: original aquery approach ────────────────────────────
+            if not characters:
+                logger.info("Falling back to aquery global context method")
+                from lightrag import QueryParam
+
+                query_param = QueryParam(
+                    mode="global",
+                    only_need_context=True,
+                    top_k=30,
+                )
+                result = await rag.aquery(
+                    "Liệt kê tất cả nhân vật chính trong câu chuyện với mô tả chi tiết về ngoại hình, tính cách, cách nói chuyện.",
+                    param=query_param,
+                )
+                context = result.response if hasattr(result, "response") else str(result)
+
+                if context and len(context) >= 100:
+                    llm_func = rag.llm_model_func
+                    full_prompt = (
+                        CHARACTER_ANALYSIS_PROMPT
+                        + "\n\nDỮ LIỆU KNOWLEDGE GRAPH:\n"
+                        + context[:30000]
+                    )
+                    llm_response = await llm_func(
+                        full_prompt,
+                        system_prompt="Bạn là AI chuyên phân tích văn học và tạo prompt. Luôn trả về JSON hợp lệ, không có text nào khác.",
+                    )
+                    characters = _parse_llm_characters(llm_response)
+                    logger.info(
+                        f"Fallback LLM returned {len(characters)} characters: "
+                        f"{[c.name for c in characters]}"
+                    )
 
             if not characters:
                 return CharacterListResponse(characters=[], workspace=workspace)
@@ -494,14 +584,11 @@ def create_character_routes(api_key: Optional[str] = None):
                 if avatar_prompts:
                     dominant_style = extract_dominant_style(avatar_prompts)
                     logger.info(f"Normalizing art style to: {dominant_style[:50]}...")
-
                     for char in characters:
                         if char.avatar_prompt:
-                            original_prompt = char.avatar_prompt
                             char.avatar_prompt = normalize_art_style(
-                                original_prompt, dominant_style
+                                char.avatar_prompt, dominant_style
                             )
-
                     logger.info(
                         f"✓ Normalized {len(characters)} character prompts to consistent style"
                     )
@@ -511,7 +598,6 @@ def create_character_routes(api_key: Optional[str] = None):
             pool = await get_db_pool()
 
             async with pool.acquire() as conn:
-                # Clear old auto-generated characters
                 await conn.execute(
                     "DELETE FROM public.lightrag_characters WHERE workspace = $1 AND is_auto_generated = TRUE",
                     workspace,
@@ -520,19 +606,18 @@ def create_character_routes(api_key: Optional[str] = None):
                     f"Cleared old auto-generated characters for workspace: {workspace}"
                 )
 
-                # Insert new characters
                 for char in characters:
                     try:
                         await conn.execute(
                             """
-                            INSERT INTO public.lightrag_characters 
+                            INSERT INTO public.lightrag_characters
                             (workspace, name, avatar_prompt, roleplay_prompt, description, is_auto_generated)
                             VALUES ($1, $2, $3, $4, $5, TRUE)
                             ON CONFLICT (workspace, name) DO UPDATE SET
                                 avatar_prompt = EXCLUDED.avatar_prompt,
                                 roleplay_prompt = EXCLUDED.roleplay_prompt,
                                 description = EXCLUDED.description
-                        """,
+                            """,
                             workspace,
                             char.name,
                             char.avatar_prompt,
@@ -553,7 +638,6 @@ def create_character_routes(api_key: Optional[str] = None):
         except Exception as e:
             logger.error(f"Error auto-extracting characters: {str(e)}")
             import traceback
-
             logger.error(traceback.format_exc())
             raise HTTPException(status_code=500, detail=str(e))
 

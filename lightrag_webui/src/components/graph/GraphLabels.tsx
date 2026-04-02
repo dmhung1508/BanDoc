@@ -109,7 +109,7 @@ const GraphLabels = () => {
       // Clear search history and reload popular labels for new workspace
       SearchHistoryManager.clearHistory()
 
-      // Reset label to '*' for new workspace
+      // Reset label to load the full graph for the new workspace
       useSettingsStore.getState().setQueryLabel('*')
 
       // Mark for popular labels refresh
@@ -183,9 +183,7 @@ const GraphLabels = () => {
             .slice(0, dropdownDisplayLimit)
         }
       }
-      // Always show '*' at the top, and remove duplicates
-      const finalResults = ['*', ...results.filter(label => label !== '*')];
-      return finalResults;
+      return ['*', ...results.filter(label => label !== '*')];
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [refreshTrigger] // Intentionally added to trigger re-creation when data changes
@@ -200,12 +198,6 @@ const GraphLabels = () => {
     try {
       let currentLabel = label
 
-      // If queryLabel is empty, set it to '*'
-      if (!currentLabel || currentLabel.trim() === '') {
-        useSettingsStore.getState().setQueryLabel('*')
-        currentLabel = '*'
-      }
-
       // Scenario 1: Manual refresh - reload popular labels if flag is set (regardless of current label)
       if (shouldRefreshPopularLabelsRef.current) {
         await reloadPopularLabels()
@@ -213,7 +205,7 @@ const GraphLabels = () => {
       }
 
       if (currentLabel && currentLabel !== '*') {
-        // Scenario 1: Has specific label, try to refresh current label
+        // Refresh the current label only
         console.log(`Refreshing current label: ${currentLabel}`)
 
         // Reset graph data fetch status to trigger refresh
@@ -228,8 +220,8 @@ const GraphLabels = () => {
         // For now, we keep the current label and let the user see the result
 
       } else {
-        // Scenario 3: queryLabel is "*", refresh global data and popular labels
-        console.log('Refreshing global data and popular labels')
+        // Full-workspace graph mode: refresh graph and label suggestions
+        console.log('Refreshing full workspace graph and popular labels')
 
         try {
           // Re-fetch popular labels and update search history (if not already done)
@@ -251,11 +243,10 @@ const GraphLabels = () => {
           await SearchHistoryManager.initializeWithDefaults(fallbackLabels)
         }
 
-        // Reset graph data fetch status
         useGraphStore.getState().setGraphDataFetchAttempted(false)
         useGraphStore.getState().setLastSuccessfulQueryLabel('')
 
-        // Force global data refresh
+        // Force full-workspace graph refresh
         useGraphStore.getState().incrementGraphDataVersion()
 
         // Ensure data update completes before triggering UI refresh
@@ -304,14 +295,20 @@ const GraphLabels = () => {
           fetcher={fetchData}
           onBeforeOpen={handleDropdownBeforeOpen}
           renderOption={(item) => (
-            <div className="truncate" title={item}>
-              {item}
+            <div
+              className="truncate"
+              title={item === '*' ? t('graphPanel.graphLabels.all', 'Tất cả trong truyện này') : item}
+            >
+              {item === '*' ? t('graphPanel.graphLabels.all', 'Tất cả trong truyện này') : item}
             </div>
           )}
           getOptionValue={(item) => item}
           getDisplayValue={(item) => (
-            <div className="min-w-0 flex-1 truncate text-left" title={item}>
-              {item}
+            <div
+              className="min-w-0 flex-1 truncate text-left"
+              title={item === '*' ? t('graphPanel.graphLabels.all', 'Tất cả trong truyện này') : item}
+            >
+              {item === '*' ? t('graphPanel.graphLabels.all', 'Tất cả trong truyện này') : item}
             </div>
           )}
           notFound={<div className="py-6 text-center text-sm">{t('graphPanel.graphLabels.noLabels')}</div>}
@@ -323,18 +320,16 @@ const GraphLabels = () => {
           onChange={(newLabel) => {
             const currentLabel = useSettingsStore.getState().queryLabel;
 
-            // select the last item means query all
             if (newLabel === '...') {
               newLabel = '*';
             }
 
-            // Handle reselecting the same label
+            // Reselecting the same label falls back to the full graph for the current workspace
             if (newLabel === currentLabel && newLabel !== '*') {
               newLabel = '*';
             }
 
-            // Add selected label to search history (except for special cases)
-            if (newLabel && newLabel !== '*' && newLabel !== '...' && newLabel.trim() !== '') {
+            if (newLabel && newLabel !== '*' && newLabel.trim() !== '') {
               SearchHistoryManager.addToHistory(newLabel);
             }
 
