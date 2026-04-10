@@ -5,6 +5,8 @@ BanDoc LightRAG is an AI-first Retrieval-Augmented Generation platform focused o
 
 This README intentionally focuses only on the AI parts of this repository.
 
+Web demo: https://graph.8am.vn/webui/
+
 ## AI Features
 - Multi-workspace RAG engine:
   - Isolates data by workspace for safer multi-tenant usage.
